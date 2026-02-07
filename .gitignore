@@ -49,3 +49,5 @@ coverage/
 
 # TypeScript specific
 *.tsbuildinfo
+
+.vscode/
