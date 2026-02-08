@@ -15,8 +15,7 @@ const CLICKHOUSE_DB = process.env.CLICKHOUSE_DB || "default";
 
 // Polymarket Endpoints
 const WS_ENDPOINT = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
-const GAMMA_API =
-  "https://gamma-api.polymarket.com/events?closed=false&limit=5";
+const GAMMA_API = "https://gamma-api.polymarket.com/markets";
 
 // --- ClickHouse Setup ---
 const clickhouse = createClient({
@@ -49,19 +48,19 @@ async function initClickHouse() {
 
 // --- Helper: Get a Valid Token ID ---
 // We need a real Asset/Token ID to subscribe to. We fetch a popular active one.
-async function getActiveTokenId(): Promise<string | null> {
+async function getActiveTokenId(market: string): Promise<string[] | null> {
   try {
-    const response = await axios.get(GAMMA_API);
+    const response = await axios.get(GAMMA_API + `?slug=${market}`);
     const markets = response.data;
 
+    let tokenIds: string[] = [];
     // Find the first market with a token
-    if (markets.length > 0 && markets[0].markets.length > 0) {
-      const market = markets[0].markets[0];
-      const tokenId = market.clobTokenIds[0]; // Usually the "Yes" token
-      console.log(`🎯 Targeted Market: "${markets[0].title}"`);
-      console.log(`🔑 Token ID: ${tokenId}`);
-      return tokenId;
+    if (markets.length > 0) {
+      tokenIds = JSON.parse(markets[0].clobTokenIds);
     }
+    console.log(`🎯 Targeted Market: "${markets[0].title}"`);
+    console.log(`🔑 Token IDs: ${tokenIds}`);
+    return tokenIds;
   } catch (error) {
     console.error("❌ Failed to fetch active markets via REST API");
   }
@@ -72,8 +71,8 @@ async function getActiveTokenId(): Promise<string | null> {
 async function start() {
   await initClickHouse();
 
-  const tokenId = await getActiveTokenId();
-  if (!tokenId) {
+  const tokenIds = await getActiveTokenId("bitcoin-up-or-down-on-february-8");
+  if (!tokenIds) {
     console.error(
       "Could not find an active token ID to subscribe to. Exiting.",
     );
@@ -115,12 +114,13 @@ async function start() {
 
     // Subscription Payload
     const subscriptionMessage = {
-      assets_ids: [tokenId],
+      assets_ids: [...tokenIds],
       type: "market",
     };
+    console.log(subscriptionMessage);
 
     ws.send(JSON.stringify(subscriptionMessage));
-    console.log(`📡 Subscribed to asset: ${tokenId}`);
+    console.log(`📡 Subscribed to asset: ${tokenIds}`);
   });
 
   ws.on("message", (data: WebSocket.Data) => {
