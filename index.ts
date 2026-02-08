@@ -25,25 +25,175 @@ const clickhouse = createClient({
   database: CLICKHOUSE_DB,
 });
 
+const TABLES = {
+  BOOK: "polymarket_book",
+  BOOK_LEVELS: "polymarket_book_levels",
+  PRICE_CHANGE: "polymarket_price_change",
+  TICK_SIZE_CHANGE: "polymarket_tick_size_change",
+  LAST_TRADE_PRICE: "polymarket_last_trade_price",
+  BEST_BID_ASK: "polymarket_best_bid_ask",
+  NEW_MARKET: "polymarket_new_market",
+  NEW_MARKET_EVENT_MESSAGE: "polymarket_new_market_event_message",
+  MARKET_RESOLVED: "polymarket_market_resolved",
+  MARKET_RESOLVED_EVENT_MESSAGE: "polymarket_market_resolved_event_message",
+} as const;
+
 async function initClickHouse() {
   console.log("🔌 Connecting to ClickHouse...");
 
-  // Create a table optimized for high-frequency market events
-  const createTableQuery = `
-    CREATE TABLE IF NOT EXISTS polymarket_ticks (
-        event_time DateTime64(3),
-        event_type LowCardinality(String),
+  const createTableQueries = [
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.BOOK} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        asset_id String,
+        market String,
+        book_hash String,
+        bids_count UInt32,
+        asks_count UInt32
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market, asset_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.BOOK_LEVELS} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        asset_id String,
+        market String,
+        book_hash String,
+        side LowCardinality(String),
+        price Float64,
+        size Float64
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market, asset_id, side, price)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.PRICE_CHANGE} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        market String,
         asset_id String,
         price Float64,
         size Float64,
+        side LowCardinality(String),
+        hash String,
+        best_bid Nullable(Float64),
+        best_ask Nullable(Float64)
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market, asset_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.TICK_SIZE_CHANGE} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        asset_id String,
+        market String,
+        old_tick_size Float64,
+        new_tick_size Float64,
         side LowCardinality(String)
     )
     ENGINE = MergeTree()
-    ORDER BY (event_type, asset_id, event_time)
-    `;
+    ORDER BY (timestamp_ms, market, asset_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.LAST_TRADE_PRICE} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        asset_id String,
+        market String,
+        price Float64,
+        size Float64,
+        side LowCardinality(String),
+        fee_rate_bps Nullable(Int32)
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market, asset_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.BEST_BID_ASK} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        asset_id String,
+        market String,
+        best_bid Nullable(Float64),
+        best_ask Nullable(Float64),
+        spread Nullable(Float64)
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market, asset_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.NEW_MARKET} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        market_id String,
+        market String,
+        slug String,
+        question String,
+        description String,
+        assets_ids Array(String),
+        outcomes Array(String)
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.NEW_MARKET_EVENT_MESSAGE} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        market_id String,
+        market String,
+        event_message_id String,
+        ticker String,
+        slug String,
+        title String,
+        description String
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.MARKET_RESOLVED} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        market_id String,
+        market String,
+        slug String,
+        question String,
+        description String,
+        assets_ids Array(String),
+        outcomes Array(String),
+        winning_asset_id String,
+        winning_outcome String
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market_id)
+    `,
+    `
+    CREATE TABLE IF NOT EXISTS ${TABLES.MARKET_RESOLVED_EVENT_MESSAGE} (
+        timestamp_ms UInt64,
+        event_time DateTime64(3) MATERIALIZED toDateTime64(timestamp_ms / 1000, 3),
+        market_id String,
+        market String,
+        event_message_id String,
+        ticker String,
+        slug String,
+        title String,
+        description String
+    )
+    ENGINE = MergeTree()
+    ORDER BY (timestamp_ms, market_id)
+    `,
+  ];
 
-  await clickhouse.command({ query: createTableQuery });
-  console.log('✅ Table "polymarket_ticks" is ready.');
+  for (const query of createTableQueries) {
+    await clickhouse.command({ query });
+  }
+
+  console.log("✅ ClickHouse tables are ready.");
 }
 
 // --- Helper: Get a Valid Token ID ---
@@ -71,7 +221,7 @@ async function getActiveTokenId(market: string): Promise<string[] | null> {
 async function start() {
   await initClickHouse();
 
-  const tokenIds = await getActiveTokenId("bitcoin-up-or-down-on-february-8");
+  const tokenIds = await getActiveTokenId("btc-updown-4h-1770555600");
   if (!tokenIds) {
     console.error(
       "Could not find an active token ID to subscribe to. Exiting.",
@@ -81,33 +231,66 @@ async function start() {
 
   const ws = new WebSocket(WS_ENDPOINT);
 
-  // Buffer to batch inserts (ClickHouse prefers batches over single row inserts)
-  let eventBuffer: any[] = [];
-  const BATCH_SIZE = 10;
+  // Buffers to batch inserts (ClickHouse prefers batches over single row inserts)
+  const buffers: Record<string, any[]> = Object.fromEntries(
+    Object.values(TABLES).map((table) => [table, []]),
+  );
+  const BATCH_SIZE = 25;
   const FLUSH_INTERVAL = 2000; // 2 seconds
 
-  // Flush buffer to ClickHouse
-  const flushToClickHouse = async () => {
-    if (eventBuffer.length === 0) return;
+  const toStringValue = (value: unknown) =>
+    value === null || value === undefined ? "" : String(value);
+  const toFloat = (value: unknown) => {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : 0;
+  };
+  const toFloatOrNull = (value: unknown) => {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+  };
+  const toIntOrNull = (value: unknown) => {
+    const num = Number(value);
+    return Number.isFinite(num) ? Math.trunc(num) : null;
+  };
+  const parseTimestampMs = (value: unknown) => {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return Math.trunc(value);
+    }
+    if (typeof value === "string") {
+      const num = Number(value);
+      if (Number.isFinite(num)) {
+        return Math.trunc(num);
+      }
+    }
+    return Date.now();
+  };
 
-    const currentBatch = [...eventBuffer];
-    eventBuffer = []; // Clear buffer immediately
+  const flushTable = async (table: string) => {
+    if (buffers[table].length === 0) return;
+    const currentBatch = buffers[table];
+    buffers[table] = [];
 
     try {
       await clickhouse.insert({
-        table: "polymarket_ticks",
+        table,
         values: currentBatch,
         format: "JSONEachRow",
       });
-      console.log(`💾 Inserted ${currentBatch.length} events to ClickHouse`);
+      console.log(`💾 Inserted ${currentBatch.length} rows into ${table}`);
     } catch (err) {
-      console.error("❌ ClickHouse Insert Error:", err);
-      // Optional: Re-add failed items to buffer or log to file
+      console.error(`❌ ClickHouse Insert Error (${table}):`, err);
+      buffers[table] = currentBatch.concat(buffers[table]);
     }
   };
 
+  const flushAll = async () => {
+    await Promise.all(Object.keys(buffers).map((table) => flushTable(table)));
+  };
+
   // Set up periodic flushing
-  setInterval(flushToClickHouse, FLUSH_INTERVAL);
+  setInterval(() => {
+    void flushAll();
+  }, FLUSH_INTERVAL);
 
   ws.on("open", () => {
     console.log("🟢 WebSocket Connected");
@@ -126,43 +309,187 @@ async function start() {
   ws.on("message", (data: WebSocket.Data) => {
     try {
       const message = JSON.parse(data.toString());
+      const eventType = message.event_type;
 
-      // Handle "price_change" or "last_trade_price" events
-      // These map cleanly to our table schema
-      if (
-        message.event_type === "price_change" ||
-        message.event_type === "last_trade_price"
-      ) {
-        // Polymarket sometimes sends arrays of changes or single objects
-        const updates = Array.isArray(message.price_changes)
+      if (eventType === "book") {
+        const timestampMs = parseTimestampMs(message.timestamp);
+        const assetId = toStringValue(message.asset_id);
+        const market = toStringValue(message.market);
+        const bookHash = toStringValue(message.hash);
+        const bids = Array.isArray(message.bids)
+          ? message.bids
+          : Array.isArray(message.buys)
+            ? message.buys
+            : [];
+        const asks = Array.isArray(message.asks)
+          ? message.asks
+          : Array.isArray(message.sells)
+            ? message.sells
+            : [];
+
+        buffers[TABLES.BOOK].push({
+          timestamp_ms: timestampMs,
+          asset_id: assetId,
+          market,
+          book_hash: bookHash,
+          bids_count: bids.length,
+          asks_count: asks.length,
+        });
+
+        for (const level of bids) {
+          buffers[TABLES.BOOK_LEVELS].push({
+            timestamp_ms: timestampMs,
+            asset_id: assetId,
+            market,
+            book_hash: bookHash,
+            side: "BID",
+            price: toFloat(level?.price),
+            size: toFloat(level?.size),
+          });
+        }
+
+        for (const level of asks) {
+          buffers[TABLES.BOOK_LEVELS].push({
+            timestamp_ms: timestampMs,
+            asset_id: assetId,
+            market,
+            book_hash: bookHash,
+            side: "ASK",
+            price: toFloat(level?.price),
+            size: toFloat(level?.size),
+          });
+        }
+      } else if (eventType === "price_change") {
+        const timestampMs = parseTimestampMs(message.timestamp);
+        const market = toStringValue(message.market);
+        const priceChanges = Array.isArray(message.price_changes)
           ? message.price_changes
-          : [message];
+          : message.asset_id
+            ? [message]
+            : [];
 
-        for (const update of updates) {
-          // Normalize data for ClickHouse
-          const row = {
-            event_time: Date.now(), // or parse message.timestamp
-            event_type: message.event_type,
-            asset_id: update.asset_id || message.asset_id,
-            price: parseFloat(update.price || "0"),
-            size: parseFloat(update.size || "0"),
-            side: update.side || "UNKNOWN",
-          };
+        for (const change of priceChanges) {
+          buffers[TABLES.PRICE_CHANGE].push({
+            timestamp_ms: timestampMs,
+            market,
+            asset_id: toStringValue(change?.asset_id),
+            price: toFloat(change?.price),
+            size: toFloat(change?.size),
+            side: toStringValue(change?.side),
+            hash: toStringValue(change?.hash),
+            best_bid: toFloatOrNull(change?.best_bid),
+            best_ask: toFloatOrNull(change?.best_ask),
+          });
+        }
+      } else if (eventType === "tick_size_change") {
+        buffers[TABLES.TICK_SIZE_CHANGE].push({
+          timestamp_ms: parseTimestampMs(message.timestamp),
+          asset_id: toStringValue(message.asset_id),
+          market: toStringValue(message.market),
+          old_tick_size: toFloat(message.old_tick_size),
+          new_tick_size: toFloat(message.new_tick_size),
+          side: toStringValue(message.side),
+        });
+      } else if (eventType === "last_trade_price") {
+        buffers[TABLES.LAST_TRADE_PRICE].push({
+          timestamp_ms: parseTimestampMs(message.timestamp),
+          asset_id: toStringValue(message.asset_id),
+          market: toStringValue(message.market),
+          price: toFloat(message.price),
+          size: toFloat(message.size),
+          side: toStringValue(message.side),
+          fee_rate_bps: toIntOrNull(message.fee_rate_bps),
+        });
+      } else if (eventType === "best_bid_ask") {
+        buffers[TABLES.BEST_BID_ASK].push({
+          timestamp_ms: parseTimestampMs(message.timestamp),
+          asset_id: toStringValue(message.asset_id),
+          market: toStringValue(message.market),
+          best_bid: toFloatOrNull(message.best_bid),
+          best_ask: toFloatOrNull(message.best_ask),
+          spread: toFloatOrNull(message.spread),
+        });
+      } else if (eventType === "new_market") {
+        const timestampMs = parseTimestampMs(message.timestamp);
+        const marketId = toStringValue(message.id);
+        const market = toStringValue(message.market);
+        const assetsIds = Array.isArray(message.assets_ids)
+          ? message.assets_ids.map(toStringValue)
+          : Array.isArray(message.asset_ids)
+            ? message.asset_ids.map(toStringValue)
+            : [];
+        const outcomes = Array.isArray(message.outcomes)
+          ? message.outcomes.map(toStringValue)
+          : [];
 
-          console.log(`Tick: [${row.side}] ${row.price} (${row.size})`);
-          eventBuffer.push(row);
+        buffers[TABLES.NEW_MARKET].push({
+          timestamp_ms: timestampMs,
+          market_id: marketId,
+          market,
+          slug: toStringValue(message.slug),
+          question: toStringValue(message.question),
+          description: toStringValue(message.description),
+          assets_ids: assetsIds,
+          outcomes,
+        });
+
+        if (message.event_message) {
+          buffers[TABLES.NEW_MARKET_EVENT_MESSAGE].push({
+            timestamp_ms: timestampMs,
+            market_id: marketId,
+            market,
+            event_message_id: toStringValue(message.event_message.id),
+            ticker: toStringValue(message.event_message.ticker),
+            slug: toStringValue(message.event_message.slug),
+            title: toStringValue(message.event_message.title),
+            description: toStringValue(message.event_message.description),
+          });
+        }
+      } else if (eventType === "market_resolved") {
+        const timestampMs = parseTimestampMs(message.timestamp);
+        const marketId = toStringValue(message.id);
+        const market = toStringValue(message.market);
+        const assetsIds = Array.isArray(message.assets_ids)
+          ? message.assets_ids.map(toStringValue)
+          : Array.isArray(message.asset_ids)
+            ? message.asset_ids.map(toStringValue)
+            : [];
+        const outcomes = Array.isArray(message.outcomes)
+          ? message.outcomes.map(toStringValue)
+          : [];
+
+        buffers[TABLES.MARKET_RESOLVED].push({
+          timestamp_ms: timestampMs,
+          market_id: marketId,
+          market,
+          slug: toStringValue(message.slug),
+          question: toStringValue(message.question),
+          description: toStringValue(message.description),
+          assets_ids: assetsIds,
+          outcomes,
+          winning_asset_id: toStringValue(message.winning_asset_id),
+          winning_outcome: toStringValue(message.winning_outcome),
+        });
+
+        if (message.event_message) {
+          buffers[TABLES.MARKET_RESOLVED_EVENT_MESSAGE].push({
+            timestamp_ms: timestampMs,
+            market_id: marketId,
+            market,
+            event_message_id: toStringValue(message.event_message.id),
+            ticker: toStringValue(message.event_message.ticker),
+            slug: toStringValue(message.event_message.slug),
+            title: toStringValue(message.event_message.title),
+            description: toStringValue(message.event_message.description),
+          });
         }
       }
 
-      // Handle "book" snapshots (Initial load)
-      else if (message.event_type === "book") {
-        console.log("📘 Received Orderbook Snapshot");
-        // You can parse message.bids and message.asks here if needed
-      }
-
       // Flush if buffer is full
-      if (eventBuffer.length >= BATCH_SIZE) {
-        flushToClickHouse();
+      for (const table of Object.keys(buffers)) {
+        if (buffers[table].length >= BATCH_SIZE) {
+          void flushTable(table);
+        }
       }
     } catch (err) {
       console.error("Error parsing message:", err);
